@@ -138,11 +138,12 @@ const clearEmbeddedData = (...args: [] | [key: string]): void => {
  * (`formbricks_survey_shown`), was answered (`formbricks_response_submitted`, with the persisted
  * `responseId` and a `finished` flag), was dismissed or completed (`formbricks_survey_closed`), an
  * action was tracked, or setup finished — so it can drive frequency capping and analytics off
- * reality rather than off the `track()` calls it made. The same events, under the same names, go
- * out as `window.dataLayer` pushes for Google Tag Manager.
+ * reality rather than off the `track()` calls it made. The same event names are pushed to
+ * `window.dataLayer` for Google Tag Manager and sent to Microsoft Clarity as custom events when its
+ * tracking snippet is installed. Clarity receives no event payload.
  *
  * `formbricks_debug` (debug mode only) explains why each survey did or did not show. It stays off the
- * dataLayer, and a new subscriber first receives what already happened on the page.
+ * external analytics sinks, and a new subscriber first receives what already happened on the page.
  *
  * Subscriptions are independent of setup(): registering before or after setup() both work, and a
  * handler stays registered across logout() until it is removed.
