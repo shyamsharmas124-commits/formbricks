@@ -4,6 +4,8 @@ declare global {
   interface Window {
     /** GTM's data layer. We push via the standard `window.dataLayer = window.dataLayer || []` idiom. */
     dataLayer?: Record<string, unknown>[];
+    /** Microsoft Clarity's client API, when the host page has installed its tracking snippet. */
+    clarity?: (command: "event", eventName: string) => void;
     __formbricksNonce?: string;
     formbricksSurveys?: {
       renderSurvey: (options: unknown) => void;

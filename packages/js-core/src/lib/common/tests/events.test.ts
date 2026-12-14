@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import {
+  FORMBRICKS_DEBUG_EVENT,
   FORMBRICKS_EVENTS,
   emitFormbricksEvent,
+  notifyFormbricksSubscribers,
   offFormbricksEvent,
   onFormbricksEvent,
   resetFormbricksEventSubscribers,
@@ -12,7 +14,9 @@ describe("emitFormbricksEvent", () => {
     // The emitter creates `window.dataLayer` when absent; start every test from that state, and
     // from a subscriber-free registry.
     delete (window as { dataLayer?: unknown }).dataLayer;
+    delete (window as { clarity?: unknown }).clarity;
     resetFormbricksEventSubscribers();
+    vi.restoreAllMocks();
   });
 
   test("every event name carries the formbricks_ namespace — the string GTM triggers and on() match", () => {
@@ -118,11 +122,66 @@ describe("emitFormbricksEvent", () => {
     // The subscription surface still fired: the two are isolated separately.
     expect(handler).toHaveBeenCalledWith({ surveyId: "survey_1" });
   });
+
+  test("sends the event name to window.clarity without payload when installed", () => {
+    const clarity = vi.fn();
+    window.clarity = clarity;
+
+    emitFormbricksEvent(FORMBRICKS_EVENTS.surveyShown, { surveyId: "survey_1" });
+
+    expect(clarity).toHaveBeenCalledTimes(1);
+    expect(clarity).toHaveBeenCalledWith("event", "formbricks_survey_shown");
+  });
+
+  test("ignores a non-function window.clarity without throwing", () => {
+    (window as { clarity?: unknown }).clarity = {};
+
+    expect(() => {
+      emitFormbricksEvent(FORMBRICKS_EVENTS.surveyShown, { surveyId: "survey_1" });
+    }).not.toThrow();
+  });
+
+  test("a throwing window.clarity never escapes, and dataLayer and subscribers still fire", () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    window.clarity = () => {
+      throw new Error("clarity exploded");
+    };
+
+    const handler = vi.fn();
+    onFormbricksEvent(FORMBRICKS_EVENTS.surveyShown, handler);
+
+    expect(() => {
+      emitFormbricksEvent(FORMBRICKS_EVENTS.surveyShown, { surveyId: "survey_1" });
+    }).not.toThrow();
+
+    expect(window.dataLayer).toHaveLength(1);
+    expect(handler).toHaveBeenCalledWith({ surveyId: "survey_1" });
+  });
+
+  test("notifyFormbricksSubscribers does not push to dataLayer or call window.clarity", () => {
+    const clarity = vi.fn();
+    window.clarity = clarity;
+    const handler = vi.fn();
+    onFormbricksEvent(FORMBRICKS_DEBUG_EVENT, handler);
+
+    const payload = {
+      type: "visit" as const,
+      at: 1_700_000_000_000,
+      visit: null,
+      device: { deviceType: "desktop" as const, browser: "chrome" as const, screenWidth: 1280 },
+    };
+    notifyFormbricksSubscribers(FORMBRICKS_DEBUG_EVENT, payload);
+
+    expect(handler).toHaveBeenCalledWith(payload);
+    expect(window.dataLayer).toBeUndefined();
+    expect(clarity).not.toHaveBeenCalled();
+  });
 });
 
 describe("on() / off() subscriptions", () => {
   beforeEach(() => {
     delete (window as { dataLayer?: unknown }).dataLayer;
+    delete (window as { clarity?: unknown }).clarity;
     resetFormbricksEventSubscribers();
     vi.restoreAllMocks();
   });

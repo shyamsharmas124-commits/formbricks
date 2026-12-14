@@ -6,7 +6,7 @@ import type { TDebugEvent } from "@/types/debug";
  * (most importantly) know when the SDK is ready, which is what makes a consent-delayed `setup()`
  * integrable without polling for `window.formbricks`.
  *
- * One name set, two surfaces:
+ * One name set, three surfaces:
  *
  * 1. **`formbricks.on(name, handler)`** — the subscription surface for host JavaScript. Handlers are
  *    isolated (a throwing host handler is logged, never propagated into the SDK's critical paths)
@@ -15,9 +15,11 @@ import type { TDebugEvent } from "@/types/debug";
  *    || []`). GTM triggers can only match dataLayer pushes, and the idiom survives load order: if GTM
  *    initialises after us it drains what is already queued. Cost, accepted knowingly: a site with no
  *    GTM gets a `dataLayer` array that accumulates small event objects with nothing draining it.
+ * 3. **Microsoft Clarity's custom event API** — when `window.clarity` is installed, it receives the
+ *    event name only, with no payload.
  *
- * The same underscored name is used on both surfaces — the constants hold the full literal so the
- * string a customer's GTM trigger (or `on()` call) matches is greppable here.
+ * The same underscored name is used on all surfaces — the constants hold the full literal so the
+ * string a customer's GTM trigger, Clarity event, or `on()` call matches is greppable here.
  *
  * The payload is nested under a `formbricks` key on the dataLayer (instead of spread flat) because
  * GTM's Data Layer Variables read a *merged* model: a flat `action` or `finished` would persist
@@ -29,8 +31,7 @@ import type { TDebugEvent } from "@/types/debug";
  */
 
 /**
- * What each event carries. The single source of truth for both surfaces, so the dataLayer push and
- * the `on()` handler types cannot drift apart.
+ * What each event carries. The single source of truth for the dataLayer push and `on()` handler types.
  */
 export interface TFormbricksEventPayloads {
   formbricks_setup_successful: { workspaceId: string };
@@ -50,16 +51,16 @@ export interface TFormbricksEventPayloads {
   /**
    * Debug mode only (`?formbricksDebug=true`): the visit, and for each survey on a fired trigger
    * whether it showed and why, with every show condition's result. The debug panel is built on it.
-   * Unlike the events above it carries the visitor's URLs and referrers, so it never goes to the
-   * dataLayer, and its shape may change between versions: use it to debug, not to build on.
+   * Unlike the events above it carries the visitor's URLs and referrers, so it never goes to external
+   * analytics sinks, and its shape may change between versions: use it to debug, not to build on.
    * A new subscriber first receives what already happened on this page.
    */
   formbricks_debug: TDebugEvent;
 }
 
 export type TFormbricksEventName = keyof TFormbricksEventPayloads;
-/** Every event except `formbricks_debug`: the ones that also go to the dataLayer. */
-type TDataLayerEventName = Exclude<TFormbricksEventName, "formbricks_debug">;
+/** Every event except `formbricks_debug`: the ones that go to external analytics sinks. */
+type TOutboundEventName = Exclude<TFormbricksEventName, "formbricks_debug">;
 
 export const FORMBRICKS_EVENTS = {
   setupSuccessful: "formbricks_setup_successful",
@@ -67,9 +68,9 @@ export const FORMBRICKS_EVENTS = {
   surveyShown: "formbricks_survey_shown",
   responseSubmitted: "formbricks_response_submitted",
   surveyClosed: "formbricks_survey_closed",
-} as const satisfies Record<string, TDataLayerEventName>;
+} as const satisfies Record<string, TOutboundEventName>;
 
-/** Kept out of `FORMBRICKS_EVENTS`, which lists the events that also go to the dataLayer. */
+/** Kept out of `FORMBRICKS_EVENTS`, which lists the events that go to external analytics sinks. */
 export const FORMBRICKS_DEBUG_EVENT = "formbricks_debug" satisfies TFormbricksEventName;
 
 /**
@@ -146,8 +147,8 @@ const notifySubscribers = (event: TFormbricksEventName, payload: unknown): void 
 };
 
 /**
- * Notifies `on()` subscribers only, with no dataLayer push. For `formbricks_debug`: the dataLayer feeds
- * the host's analytics tags, and this bus promises those no PII.
+ * Notifies `on()` subscribers only, with no external analytics event. For `formbricks_debug`, this
+ * bus keeps visitor URLs and referrers out of analytics sinks.
  */
 export const notifyFormbricksSubscribers = <E extends TFormbricksEventName>(
   event: E,
@@ -157,18 +158,18 @@ export const notifyFormbricksSubscribers = <E extends TFormbricksEventName>(
   notifySubscribers(event, payload);
 };
 
-export const emitFormbricksEvent = <E extends TDataLayerEventName>(
+export const emitFormbricksEvent = <E extends TOutboundEventName>(
   event: E,
   payload: TFormbricksEventPayloads[E]
 ): void => {
   // js-core is imported by SSR bundles; emitting is meaningless off the browser.
   if (typeof window === "undefined") return;
 
-  // Both surfaces run host-owned code — subscriber handlers, and `dataLayer.push`, which GTM
-  // replaces with its own function once it loads. The emitter's call sites sit at the head of
-  // SDK-critical paths (display bookkeeping, the response queue's ack), so a host-page throw here
-  // must never escape: it would cost us display state or mark a persisted response as failed. Each
-  // surface is isolated separately so one failing cannot silence the other.
+  // These surfaces run host-owned code — `dataLayer.push`, which GTM replaces with its own function,
+  // and the optional Clarity function. The emitter's call sites sit at the head of SDK-critical paths
+  // (display bookkeeping, the response queue's ack), so a host-page throw here must never escape: it
+  // would cost us display state or mark a persisted response as failed. Each surface is isolated so
+  // one failing cannot silence the others.
   try {
     // `Array.isArray`, not `?? []`: a host page that set `window.dataLayer = {}` (a hand-rolled
     // shim, or another vendor reusing the name) survives nullish coalescing and then throws on
@@ -184,6 +185,12 @@ export const emitFormbricksEvent = <E extends TDataLayerEventName>(
     window.dataLayer.push({ event, formbricks: { ...EMPTY_DATALAYER_PAYLOAD, ...definedPayload } });
   } catch (error) {
     console.error(`Formbricks: failed to push "${event}" to the dataLayer`, error);
+  }
+
+  try {
+    if (typeof window.clarity === "function") window.clarity("event", event);
+  } catch (error) {
+    console.error(`Formbricks: failed to send "${event}" to Microsoft Clarity`, error);
   }
 
   notifySubscribers(event, payload);
